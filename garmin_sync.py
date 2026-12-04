@@ -39,6 +39,7 @@ import io
 import json
 import os
 import sys
+import time
 import zipfile
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -508,16 +509,38 @@ class GarminPersonal:
         if not key:
             sys.exit("Kein Garmin Personal API Key (GARMIN_PERSONAL_API_KEY "
                      f"oder {self.KEY_FILE}).")
-        resp = requests.post(self.BASE + self.TOKEN_PATH, timeout=30,
-                             headers={"Accept": "*/*", "Authorization": f"ApiKey {key}"})
-        if resp.status_code != 200:
-            sys.exit(f"Garmin-Token fehlgeschlagen: HTTP {resp.status_code}. "
-                     "Key abgelaufen oder widerrufen? Neu erzeugen unter "
-                     "developer.garmin.com (Personal API).")
-        token = resp.text.strip().strip('"')
+        token = self._fetch_token(key)
         self.session = requests.Session()
         self.session.headers.update({"Authorization": f"Bearer {token}",
                                      "Accept": "application/json"})
+
+    def _fetch_token(self, key: str) -> str:
+        """24-h-Token holen. Kurze Garmin-Stoerungen (HTTP 5xx, Netzwerk)
+        werden bis zu dreimal mit Pause wiederholt; nur eine echte Ablehnung
+        des Keys (401/403) wird als Key-Problem gemeldet."""
+        waits = (0, 20, 60)
+        status = "keine Antwort"
+        for attempt, wait in enumerate(waits, start=1):
+            if wait:
+                time.sleep(wait)
+            try:
+                resp = requests.post(self.BASE + self.TOKEN_PATH, timeout=30,
+                                     headers={"Accept": "*/*",
+                                              "Authorization": f"ApiKey {key}"})
+            except requests.RequestException as error:
+                status = type(error).__name__
+                print(f"Garmin-Token Versuch {attempt}/{len(waits)}: {status}")
+                continue
+            if resp.status_code == 200:
+                return resp.text.strip().strip('"')
+            status = f"HTTP {resp.status_code}"
+            if resp.status_code in (401, 403):
+                sys.exit(f"Garmin-Token abgelehnt ({status}): Key abgelaufen oder "
+                         "widerrufen? Neu erzeugen unter developer.garmin.com "
+                         "(Personal API).")
+            print(f"Garmin-Token Versuch {attempt}/{len(waits)}: {status}")
+        sys.exit(f"Garmin-Server nach {len(waits)} Versuchen nicht erreichbar "
+                 f"({status}). Kein Key-Problem; der naechste Lauf versucht es erneut.")
 
     def activities(self, start: date, end: date) -> list[dict]:
         """Alle Aktivitaeten im Zeitraum, seitenweise."""
