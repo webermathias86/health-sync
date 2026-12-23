@@ -92,7 +92,14 @@ ACTIVITY_FIELDS = [
     "setting_hr_max", "setting_resting_hr", "setting_ftp",
     "hr_z1_s", "hr_z2_s", "hr_z3_s", "hr_z4_s", "hr_z5_s",
     "fit_file",
+    # Eigene Bewertung nach der Einheit (Uhr/App): am Ende angehaengt, damit
+    # bestehende Spalten ihre Position behalten.
+    "workout_feel", "workout_rpe",
 ]
+
+# Bewertungen werden oft erst nach dem ersten Sync eingetragen. Einheiten der
+# letzten Tage ohne Bewertung werden deshalb erneut geladen.
+RATING_RECHECK_DAYS = 2
 
 LAP_FIELDS = [
     "date", "activity_id", "lap_no", "start", "duration_s",
@@ -307,6 +314,25 @@ def vo2max_of(fit: fitparse.FitFile, session: dict, gap_pct: float | None):
     return value if isinstance(value, (int, float)) and 35 <= value <= 75 else None
 
 
+def workout_rating(session: dict) -> tuple[int | None, float | None]:
+    """
+    Selbstbewertung nach der Einheit, FIT-Standardfelder der Session-Nachricht
+    (laut Garmin FIT SDK: 192 workout_feel, 193 workout_rpe). fitparse kennt die
+    Namen noch nicht und liefert unknown_192/193.
+    - workout_feel: 0 = sehr schwach, 25 = schwach, 50 = normal, 75 = gut,
+      100 = sehr gut
+    - workout_rpe: Anstrengung 1-10, gespeichert als Zehnfaches (80 = 8/10)
+    An echten Dateien gegen die Eingabe auf der Uhr bestaetigt (22.12.2026:
+    sehr gut / 8, 21.12.: normal / 3, 20.12.: gut / 2). Nicht bewertete
+    Einheiten haben die Felder nicht oder als None.
+    """
+    feel = session.get("workout_feel", session.get("unknown_192"))
+    rpe = session.get("workout_rpe", session.get("unknown_193"))
+    feel = feel if isinstance(feel, int) and 0 <= feel <= 100 else None
+    rpe = rnd(rpe / 10, 1) if isinstance(rpe, int) and 10 <= rpe <= 100 else None
+    return feel, rpe
+
+
 def parse_fit(blob: bytes, activity_id: str, name: str):
     fit = fitparse.FitFile(io.BytesIO(blob))
 
@@ -320,6 +346,7 @@ def parse_fit(blob: bytes, activity_id: str, name: str):
 
     zones = hr_seconds(fit)
     gap_pct = power_gap_pct(fit)
+    feel, rpe = workout_rating(session)
     duration = session.get("total_timer_time") or 0
 
     activity = {
@@ -386,6 +413,8 @@ def parse_fit(blob: bytes, activity_id: str, name: str):
         "hr_z1_s": zones[0], "hr_z2_s": zones[1], "hr_z3_s": zones[2],
         "hr_z4_s": zones[3], "hr_z5_s": zones[4],
         "fit_file": f"{activity_id}.fit",
+        "workout_feel": feel,
+        "workout_rpe": rpe,
     }
 
     laps = []
@@ -755,10 +784,17 @@ def main() -> None:
     # Bereits verarbeitete Einheiten aus den vorhandenen CSVs lesen.
     known = set()
     if not args.force:
+        recheck_from = (end - timedelta(days=RATING_RECHECK_DAYS)).isoformat()
+        recheck = 0
         for year in {start.year, end.year}:
             text = drive.read_text(f"garmin_activities_{year}.csv")
             for row in csv.DictReader(io.StringIO(text)) if text else []:
+                if (row.get("date") or "") >= recheck_from and not row.get("workout_rpe"):
+                    recheck += 1
+                    continue
                 known.add(str(row.get("activity_id")))
+        if recheck:
+            print(f"{recheck} Einheit(en) der letzten {RATING_RECHECK_DAYS} Tage ohne Bewertung werden erneut geprueft")
     else:
         print("--force: alle Einheiten im Zeitraum werden neu eingelesen")
 

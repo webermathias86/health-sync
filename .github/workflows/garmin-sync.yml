@@ -13,6 +13,11 @@ on:
         description: "Startdatum YYYY-MM-DD (leer = letzte 14 Tage)"
         required: false
         default: ""
+      force:
+        description: "Bereits erfasste Einheiten neu einlesen (z. B. um neue Spalten nachzufuellen)"
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   group: garmin-sync
@@ -40,9 +45,12 @@ jobs:
           GOOGLE_OAUTH_TOKEN: ${{ secrets.GOOGLE_OAUTH_TOKEN }}
           DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
           SINCE: ${{ github.event.inputs.since }}
+          FORCE: ${{ github.event.inputs.force }}
         run: |
+          EXTRA=""
+          if [ "$FORCE" = "true" ]; then EXTRA="--force"; fi
           if [ -n "$SINCE" ]; then
-            python garmin_sync.py --since "$SINCE"
+            python garmin_sync.py --since "$SINCE" $EXTRA
           else
-            python garmin_sync.py --days 14
+            python garmin_sync.py --days 14 $EXTRA
           fi
